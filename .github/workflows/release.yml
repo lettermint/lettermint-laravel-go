@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: Verify release
+    uses: ./.github/workflows/ci.yml
+
+  # Go modules have no registry to upload to: the Go module proxy serves the
+  # release's tag. This job checks the tag, and asks the proxy for the version,
+  # so it's cached at once and pkg.go.dev lists it.
+  publish:
+    name: Publish module
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check the tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "The tag ${RELEASE_TAG} isn't a semantic version such as v1.2.3, so Go can't use it." >&2
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[01]\. ]]; then
+            echo "Version ${RELEASE_TAG} needs a /v${RELEASE_TAG:1:1} module path in go.mod first." >&2
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Fetch the version through the Go module proxy
+        shell: bash
+        env:
+          GOPROXY: https://proxy.golang.org
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          module="github.com/${GITHUB_REPOSITORY}"
+          for attempt in 1 2 3 4 5; do
+            if go list -m -json "${module}@${RELEASE_TAG}"; then
+              echo "The Go module proxy serves ${module}@${RELEASE_TAG}."
+              exit 0
+            fi
+            sleep $((attempt * 15))
+          done
+          echo "The Go module proxy didn't serve ${module}@${RELEASE_TAG}." >&2
+          exit 1
+
+  changelog:
+    needs: publish
+    uses: ./.github/workflows/update-changelog.yml
+    secrets:
+      release_app_private_key: ${{ secrets.LETTERMINT_RELEASE_APP_PRIVATE_KEY }}
+
+  discord:
+    needs: publish
+    uses: ./.github/workflows/release-to-discord.yml
+    secrets:
+      DISCORD_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
