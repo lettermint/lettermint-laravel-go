@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/google/go-cmp v0.7.0
 	github.com/lettermint/lettermint-go/v3 v3.4.0
-	go.laravel.com v0.1.1
+	go.laravel.com v0.2.0
 )
 
 require (
